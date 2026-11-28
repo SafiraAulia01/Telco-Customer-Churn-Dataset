@@ -1,8 +1,6 @@
-"""Pemuatan, pembersihan, dan feature engineering dataset Telco Customer Churn.
 
-Dataset : https://www.kaggle.com/datasets/blastchar/telco-customer-churn
-File    : data/WA_Fn-UseC_-Telco-Customer-Churn.csv
-"""
+"""Pemuatan, pembersihan, dan feature engineering dataset Telco Customer Churn."""
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -15,71 +13,210 @@ MODEL_DIR = ROOT / "models"
 
 TARGET = "Churn"
 ID_COL = "customerID"
+
 NUM_COLS = ["tenure", "MonthlyCharges", "TotalCharges"]
+
+CAT_COLS = [
+    "gender",
+    "SeniorCitizen",
+    "Partner",
+    "Dependents",
+    "PhoneService",
+    "MultipleLines",
+    "InternetService",
+    "OnlineSecurity",
+    "OnlineBackup",
+    "DeviceProtection",
+    "TechSupport",
+    "StreamingTV",
+    "StreamingMovies",
+    "Contract",
+    "PaperlessBilling",
+    "PaymentMethod",
+]
+
 ADDON_COLS = [
-    "OnlineSecurity", "OnlineBackup", "DeviceProtection",
-    "TechSupport", "StreamingTV", "StreamingMovies",
+    "OnlineSecurity",
+    "OnlineBackup",
+    "DeviceProtection",
+    "TechSupport",
+    "StreamingTV",
+    "StreamingMovies",
+]
+
+EXPECTED_COLS = [
+    ID_COL,
+    "gender",
+    "SeniorCitizen",
+    "Partner",
+    "Dependents",
+    "tenure",
+    "PhoneService",
+    "MultipleLines",
+    "InternetService",
+    "OnlineSecurity",
+    "OnlineBackup",
+    "DeviceProtection",
+    "TechSupport",
+    "StreamingTV",
+    "StreamingMovies",
+    "Contract",
+    "PaperlessBilling",
+    "PaymentMethod",
+    "MonthlyCharges",
+    "TotalCharges",
+    TARGET,
 ]
 
 
 def load_raw(path: str | Path | None = None) -> pd.DataFrame:
-    """Baca CSV mentah."""
+    """Membaca CSV dan memvalidasi struktur dataset."""
+
     path = Path(path) if path else DATA_PATH
+
     if not path.exists():
         raise FileNotFoundError(
             f"Dataset tidak ditemukan di {path}.\n"
-            "Unduh dari Kaggle (blastchar/telco-customer-churn) lalu simpan di folder data/."
+            "Simpan file CSV Telco Customer Churn di folder data/."
         )
-    return pd.read_csv(path)
+
+    # Dataset standar menggunakan delimiter koma.
+    df = pd.read_csv(path, sep=",", encoding="utf-8-sig")
+
+    # Rapikan nama kolom.
+    df.columns = df.columns.astype(str).str.strip()
+
+    # Jika hanya terbaca satu kolom, coba deteksi delimiter alternatif.
+    if len(df.columns) == 1:
+        df = pd.read_csv(
+            path,
+            sep=None,
+            engine="python",
+            encoding="utf-8-sig"
+        )
+        df.columns = df.columns.astype(str).str.strip()
+
+    # Validasi struktur dataset.
+    missing = [c for c in EXPECTED_COLS if c not in df.columns]
+
+    if missing:
+        raise ValueError(
+            "Struktur dataset tidak sesuai.\n"
+            f"Jumlah kolom terdeteksi: {len(df.columns)}\n"
+            f"Kolom yang tidak ditemukan: {missing}\n"
+            f"Kolom yang terbaca: {df.columns.tolist()}"
+        )
+
+    # Gunakan hanya kolom dataset yang diperlukan.
+    df = df[EXPECTED_COLS].copy()
+
+    return df
 
 
 def _normalize(df: pd.DataFrame) -> pd.DataFrame:
-    """Rapikan tipe data (dipakai untuk training maupun inference)."""
+    """Normalisasi tipe data untuk training maupun inference."""
+
     df = df.copy()
-    for c in df.columns:
-        if not pd.api.types.is_numeric_dtype(df[c]):
-            df[c] = df[c].astype(str).str.strip()
+    df.columns = df.columns.astype(str).str.strip()
 
-    # TotalCharges di CSV berisi 11 string kosong ' ' -> NaN
-    df["TotalCharges"] = pd.to_numeric(df["TotalCharges"], errors="coerce")
-    miss = df["TotalCharges"].isna()
-    df.loc[miss, "TotalCharges"] = df.loc[miss, "MonthlyCharges"] * df.loc[miss, "tenure"]
+    # Pastikan kolom numerik benar-benar numerik.
+    for col in NUM_COLS:
+        df[col] = pd.to_numeric(df[col], errors="coerce")
 
-    # SeniorCitizen 0/1 -> No/Yes agar konsisten sebagai kategori
-    if pd.api.types.is_numeric_dtype(df["SeniorCitizen"]):
-        df["SeniorCitizen"] = df["SeniorCitizen"].map({0: "No", 1: "Yes"})
+    # Rapikan kolom kategorikal.
+    for col in CAT_COLS:
+        df[col] = (
+            df[col]
+            .astype("string")
+            .str.strip()
+        )
+
+        df[col] = df[col].replace({
+            "": pd.NA,
+            "nan": pd.NA,
+            "None": pd.NA
+        })
+
+    # Ubah SeniorCitizen menjadi kategori.
+    df["SeniorCitizen"] = (
+        df["SeniorCitizen"]
+        .map({
+            "0": "No",
+            "1": "Yes",
+            "No": "No",
+            "Yes": "Yes"
+        })
+        .astype("string")
+    )
+
+    # Tangani TotalCharges yang kosong.
+    missing_total = df["TotalCharges"].isna()
+
+    # Jangan mengisi dengan estimasi tagihan karena nilai aktual
+    # tidak selalu sama dengan MonthlyCharges x tenure.
+    # Nilai kosong dibiarkan agar ditangani oleh preprocessing model.
+
     return df
 
 
 def clean(df: pd.DataFrame) -> pd.DataFrame:
-    """Pembersihan data training.
+    """Membersihkan data untuk analisis dan pemodelan."""
 
-    11 baris dengan tenure == 0 adalah pelanggan baru yang belum punya tagihan
-    (TotalCharges kosong, semuanya Churn = No) -> dihapus.
-    """
     df = _normalize(df)
-    return df[df["tenure"] > 0].reset_index(drop=True)
+
+    # Hapus data tanpa target atau tenure.
+    df = df.dropna(subset=[TARGET, "tenure"])
+
+    # Hapus 11 pelanggan baru dengan tenure = 0.
+    df = df[df["tenure"] > 0]
+
+    return df.reset_index(drop=True)
 
 
 def add_features(df: pd.DataFrame) -> pd.DataFrame:
-    """Feature engineering: jumlah layanan tambahan yang diambil pelanggan."""
+    """Membuat fitur jumlah layanan tambahan."""
+
     df = df.copy()
-    df["NumAddons"] = (df[ADDON_COLS] == "Yes").sum(axis=1)
+
+    for col in ADDON_COLS:
+        if col not in df.columns:
+            df[col] = "No"
+
+    df["NumAddons"] = (
+        df[ADDON_COLS]
+        .eq("Yes")
+        .sum(axis=1)
+    )
+
     return df
 
 
 def load_clean(path: str | Path | None = None) -> pd.DataFrame:
-    """Data bersih + fitur turunan, siap untuk EDA / modeling / clustering."""
-    return add_features(clean(load_raw(path))).reset_index(drop=True)
+    """Memuat data bersih beserta fitur turunan."""
+
+    return add_features(
+        clean(
+            load_raw(path)
+        )
+    ).reset_index(drop=True)
 
 
 def get_xy(df: pd.DataFrame):
-    """Pisahkan fitur (X) dan target biner (y: 1 = Churn)."""
-    X = df.drop(columns=[ID_COL, TARGET], errors="ignore")
+    """Memisahkan fitur X dan target biner y."""
+
+    X = df.drop(
+        columns=[ID_COL, TARGET],
+        errors="ignore"
+    )
+
     y = (df[TARGET] == "Yes").astype(int)
+
     return X, y
 
 
 def prepare_inference(df: pd.DataFrame) -> pd.DataFrame:
-    """Siapkan data baru (tanpa menghapus baris) untuk diprediksi."""
-    return add_features(_normalize(df))
+    """Menyiapkan data baru untuk prediksi."""
+
+    return add_features(
+        _normalize(df)
+    )
