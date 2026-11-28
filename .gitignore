@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+.ipynb_checkpoints/
+.DS_Store
+.idea/
+.vscode/
+.pytest_cache/
+# Model besar bisa di-ignore jika > 100 MB (batas GitHub). Default: model kecil ikut di-commit
+# models/pipelines/
